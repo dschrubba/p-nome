@@ -1,5 +1,4 @@
 # P-Nome
-## Panda3D port of G-NOME
 Port of **[G-NOME](https://en.wikipedia.org/wiki/G-Nome)** for **[Panda 3D](https://www.panda3d.org/)**. This project is purely intended as a proof-of-concept. It is meant to provide visual progress on reverse-engineering efforts. Main target is *understanding*, *extraction* and *conversion* of G-NOME game assets.
 
 Thanks a lot to *Void* for providing G-NOME data format specifications.
