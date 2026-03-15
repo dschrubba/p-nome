@@ -41,18 +41,9 @@ gnome/
   camera.py      >> Free-fly WASD + mouse-look camera
 ```
 
-## What is loaded (Mission 1-1 "Renegade Mercs")
+## Known Limitations
 
-| Slot | Content |
-|------|---------|
-| 005  | Desert terrain |
-| 010  | Union Sentry mech |
-| 019  | Merc Sentry mech |
-| 020  | Merc TacDef mech |
-
-## Known limitations (test program)
-
-- Loading models and textures is broken
+- loading models and textures is broken
 - no game logic, AI, physics, or scripting
 - skybox is a solid colour (sky blue) — procedural sky pending
 - texture path resolution (ReadTexture opcode 46) is incomplete;
