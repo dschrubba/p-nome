@@ -1,0 +1,3 @@
+[game]
+; Path to the folder containing G-NOME.BIN and G-NOME.NNN files
+data_dir = C:\Path\To\G-NOME
