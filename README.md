@@ -40,6 +40,10 @@ gnome/
   camera.py      >> Free-fly WASD + mouse-look camera
 ```
 
+## G-NOME technical infos & obscurities
+* The game uses the RenderWare 2.0 engine
+* The game's 3D models have no UVs - textures are "projected" onto them
+
 ## Known Limitations
 
 - loading models and textures is broken

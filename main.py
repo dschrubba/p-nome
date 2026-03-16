@@ -1,37 +1,57 @@
 """
-G-NOME Port — Test Program
-==========================
-Loads Mission 1-1 "Renegade Mercs" from the original G-NOME game files
-and renders it in an 800x600 Panda3D window with a free-fly camera.
+G-NOME Port — Test Renderer
+============================
+Renders Mission 1-1 "Renegade Mercs" geometry from the original G-NOME files.
 
-Game data path is read from gnome.ini (next to this file):
+Configuration: gnome.ini (next to this file)
     [game]
     data_dir = G:\\path\\to\\G-NOME
 
 Usage:
-  "C:\\Panda3D-1.10.16-x64\\python\\ppython.exe" main.py
+  ppython main.py            — terrain + units (default)
+  ppython main.py terrain    — terrain only  (slot 005)
+  ppython main.py units      — units only    (slots 010 019 020)
+  ppython main.py unit010    — Union_Sentry only
+  ppython main.py unit019    — Merc_Sentry only
+  ppython main.py unit020    — Merc_TacDef only
 
 Controls:
-  WASD        — fly forward / backward / strafe
-  Q / E       — fly down / up
-  RMB + drag  — look around
-  Scroll      — adjust flight speed
-  ESC         — quit
+  WASD          — fly forward / backward / strafe
+  Q / E         — fly down / up
+  RMB + drag    — look around
+  Scroll        — adjust fly speed
+  Z             — toggle wireframe
+  X             — toggle lighting (lit ↔ flat-unlit)
+  ESC           — quit
+
+Confirmed by full decompile comparison (RENDER.R32 + RWL20.DLL):
+  - CTM math is correct (RwTransformPoint formula verified against LMatrix4f.xform)
+  - All stream word-advance counts verified against dispatch table (DAT_10037050)
+  - TransformBegin/End push-pop semantics verified against FUN_1001bdb0/FUN_1001bdd0
+  - Vertex (op59): 3 raw words (x,y,z)
+  - VertexExt (op60): 7 words (x,y,z,0x12,u,v,0x14) — positions used, UVs skipped
+    (game uses texture projection, not per-vertex UV — confirmed by user)
+
+Placement status:
+  All geometry is in TILE-LOCAL space (±6 RW units).  The level script (slot 071)
+  drives a stack-machine VM in RTLIB32.DLL that places tile instances at world
+  coordinates (tile_x*12, 0, tile_z*12).  Until that VM is ported, all terrain
+  tiles overlap at the origin and unit models have no world position.
+  Geometry is correct; placement requires the script VM.
 """
 
 import sys
 
-# Panda3D window configuration — must happen before ShowBase import
 from panda3d.core import loadPrcFileData
-loadPrcFileData("", """
-    window-title  G-NOME Port (Test)
-    win-size      800 600
+loadPrcFileData('', """
+    window-title  G-NOME Port
+    win-size      900 600
     sync-video    #f
     show-frame-rate-meter #t
 """)
 
 from direct.showbase.ShowBase import ShowBase
-from panda3d.core import AntialiasAttrib
+from panda3d.core import AntialiasAttrib, RenderModeAttrib
 from direct.gui.OnscreenText import OnscreenText
 from panda3d.core import TextNode
 
@@ -40,68 +60,135 @@ from gnome.resource import ResourceManager
 from gnome.scene    import SceneLoader, setup_lighting
 from gnome.camera   import FreeFlyCamera
 
-# Mission slot numbers for Mission 1-1 "Renegade Mercs"
-# Source: G-Nome 97R_L2A_2026-03-02.txt
-MISSION_SLOTS = [5, 10, 19, 20]
+# ---------------------------------------------------------------------------
+SLOT_TERRAIN = 5
+SLOT_UNITS   = [10, 19, 20]
+
+_mode = sys.argv[1].lower() if len(sys.argv) > 1 else 'all'
+MODE_MAP = {
+    'all':     ([SLOT_TERRAIN] + SLOT_UNITS,  'Terrain + Units'),
+    'terrain': ([SLOT_TERRAIN],               'Terrain (slot 005)'),
+    'units':   (SLOT_UNITS,                   'Units (010/019/020)'),
+    'unit010': ([10],                          'Union_Sentry (010)'),
+    'unit019': ([19],                          'Merc_Sentry (019)'),
+    'unit020': ([20],                          'Merc_TacDef (020)'),
+}
+if _mode not in MODE_MAP:
+    print('Unknown mode %r  |  valid: %s' % (_mode, ' '.join(sorted(MODE_MAP))))
+    sys.exit(1)
+
+SLOTS, MODE_LABEL = MODE_MAP[_mode]
 
 
 class GNomeApp(ShowBase):
     def __init__(self):
         ShowBase.__init__(self)
-
         self.render.setAntialias(AntialiasAttrib.MAuto)
 
-        # Resolve game data directory from gnome.ini
+        # ------------------------------------------------------------------
+        # Resource + scene
+        # ------------------------------------------------------------------
         try:
             game_dir = get_game_dir()
         except FileNotFoundError as e:
-            print("[main] FATAL — %s" % e)
+            print('[main] FATAL — %s' % e)
             sys.exit(1)
+        print('[main] Game data: %s' % game_dir)
+        print('[main] Mode: %s  Slots: %s' % (MODE_LABEL, SLOTS))
 
-        print("[main] Game data: %s" % game_dir)
-
-        # Open resource system
         try:
-            self._rm = ResourceManager(game_dir)
+            rm = ResourceManager(game_dir)
         except Exception as e:
-            print("[main] FATAL — could not open G-NOME.BIN: %s" % e)
+            print('[main] FATAL — %s' % e)
             sys.exit(1)
 
-        # Sky colour (desert biome)
-        SceneLoader.make_sky(self, sky_colour=(0.45, 0.60, 0.85, 1.0))
+        sky = (0.53, 0.68, 0.90, 1.0) if SLOT_TERRAIN in SLOTS else (0.08, 0.08, 0.12, 1.0)
+        SceneLoader.make_sky(self, sky_colour=sky)
 
-        # Load mission geometry
-        scene_loader = SceneLoader(self._rm)
-        scene_root   = scene_loader.load_mission(MISSION_SLOTS, self.render)
+        loader_obj = SceneLoader(rm)
+        self._scene_root, bounds = loader_obj.load_mission(SLOTS, self.render)
 
-        node_count = sum(1 for _ in scene_root.findAllMatches("**"))
-        print("[main] Scene graph: %d nodes" % node_count)
+        nc = sum(1 for _ in self._scene_root.findAllMatches('**'))
+        print('[main] Scene graph: %d nodes' % nc)
 
+        # ------------------------------------------------------------------
         # Lighting
+        # ------------------------------------------------------------------
         setup_lighting(self.render)
+        self._lit = True
 
-        # Free-fly camera
-        self._camera_ctl = FreeFlyCamera(self)
+        # ------------------------------------------------------------------
+        # Camera
+        # ------------------------------------------------------------------
+        scene_center = scene_radius = None
+        if bounds is not None:
+            scene_center, scene_radius = bounds
+        self._cam_ctl = FreeFlyCamera(self,
+                                      scene_center=scene_center,
+                                      scene_radius=scene_radius)
 
+        # ------------------------------------------------------------------
+        # Render-mode toggles
+        # ------------------------------------------------------------------
+        self._wireframe = False
+        self.accept('z', self._toggle_wireframe)
+        self.accept('x', self._toggle_lighting)
+
+        # ------------------------------------------------------------------
         # HUD
-        self._setup_hud()
+        # ------------------------------------------------------------------
+        self._status_label = OnscreenText(
+            text='', style=1,
+            fg=(0.4, 1.0, 0.4, 1), scale=0.038,
+            pos=(-1.28, -0.92),
+            align=TextNode.ALeft,
+            shadow=(0, 0, 0, 0.9),
+            parent=self.aspect2d,
+        )
+        self._build_static_hud(scene_center, scene_radius)
+        self._update_status()
 
-    def _setup_hud(self):
+    # ------------------------------------------------------------------
+    def _toggle_wireframe(self):
+        self._wireframe = not self._wireframe
+        if self._wireframe:
+            self.render.setRenderModeWireframe()
+        else:
+            self.render.setRenderModeFilled()
+        self._update_status()
+
+    def _toggle_lighting(self):
+        self._lit = not self._lit
+        if self._lit:
+            setup_lighting(self.render)
+        else:
+            self.render.clearLight()
+        self._update_status()
+
+    def _update_status(self):
+        wf  = '[WIRE]' if self._wireframe else '[fill]'
+        lit = '[lit]'  if self._lit       else '[FLAT]'
+        self._status_label.setText('Z=%s  X=%s' % (wf, lit))
+
+    # ------------------------------------------------------------------
+    def _build_static_hud(self, center, radius):
         lines = [
-            "G-NOME Port  —  Mission 1-1: Renegade Mercs",
-            "WASD = fly   Q/E = up/down   RMB = look   Scroll = speed   ESC = quit",
+            'G-NOME Port  —  M1-1  [%s]' % MODE_LABEL,
+            'WASD=fly  Q/E=up-dn  RMB=look  Scroll=speed  Z=wire  X=light  ESC=quit',
         ]
-        for i, txt in enumerate(lines):
-            OnscreenText(
-                text=txt, style=1,
-                fg=(1, 1, 0.2, 1), scale=0.04,
-                pos=(0.0, 0.95 - i * 0.06),
-                align=TextNode.ACenter,
-                shadow=(0, 0, 0, 0.8),
-                parent=self.aspect2d,
-            )
+        if center is not None:
+            lines.append('Scene  cx=%.1f cy=%.1f cz=%.1f  r=%.1f'
+                         % (center.x, center.y, center.z, radius))
+        if SLOT_TERRAIN in SLOTS:
+            lines.append('Terrain: tile-local coords — world placement requires script VM')
+        for i, t in enumerate(lines):
+            OnscreenText(text=t, style=1,
+                         fg=(1, 1, 0.2, 1), scale=0.034,
+                         pos=(0.0, 0.95 - i * 0.05),
+                         align=TextNode.ACenter,
+                         shadow=(0, 0, 0, 0.8),
+                         parent=self.aspect2d)
 
 
-if __name__ == "__main__":
-    app = GNomeApp()
-    app.run()
+if __name__ == '__main__':
+    GNomeApp().run()
